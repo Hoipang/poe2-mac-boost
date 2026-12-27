@@ -1,0 +1,167 @@
+# How it works
+
+Technical notes for contributors. For installing and using it, see the [README](../README.md).
+
+## Getting into the game
+
+Path of Exile 2 is a hardened-runtime app, so its code pages can't be written, but macOS lets a library listed in
+`DYLD_INSERT_LIBRARIES` load into it. Steam's launch option for the game is `"<launcher>" %command%`, and on macOS
+`%command%` is the game's `.app` bundle. `scripts/launch.sh` starts that bundle the normal macOS way (`open -W -n -a
+<app> --env DYLD_INSERT_LIBRARIES=… --args …`), so the game comes up as the active app and its fullscreen setting
+applies. It also passes on Steam's own variables (`Steam*`, `STEAM*`) and `SDL_*`, and waits until the game quits, so
+Steam sees it running. Only the one config height described under Notch fullscreen size changes, and only when that
+switch is on.
+
+The library's constructor (`src/main.m`) does nothing unless the host's bundle id is `com.GGG.PathOfExile2`. If the
+library gets loaded twice, the first copy works and the second returns. The first copy removes its own entry from
+`DYLD_INSERT_LIBRARIES` (and only that entry, so Steam's overlay stays), so processes the game starts don't inherit
+it.
+
+### Sharing the launch option with PoE2 Mac Controller
+
+Steam allows one launch option per game, but both projects need it. So the launcher is the same file in both projects
+(and the module that edits the launch option, `app/SharedLaunch.*`, is copied byte for byte; `make shared-check` fails if
+the copies drift). Each project has a folder under `~/Library/Application Support/`:
+
+| Project | Folder | Files |
+|---|---|---|
+| Controller | `poe2-mac-controller/` | `launch.sh`, `libpoe2controller.dylib`, `peer`, `settings.json` |
+| Boost | `poe2-mac-boost/` | `launch.sh`, `libpoe2boost.dylib`, `peer`, `settings.json` |
+
+The folder a launcher sits in is the **host**: its library is always loaded. The other project is the **peer**: its
+library is added when its folder has a library and a `peer` file. The `peer` file holds one integer, the shared-launch
+protocol version, and its presence means "this install follows these rules". So whichever launcher is on Steam's line
+loads both libraries. Each launcher builds the list itself from the files on disk, because macOS strips `DYLD_*`
+variables when one script starts another, so a list passed between launchers wouldn't arrive. Settings never travel on
+the launch line: each library reads its own `settings.json` when it starts.
+
+The host rules decide what the installers do with the line. *X* is the project being installed or removed, *Y* the other:
+
+| Steam line now | Install or reinstall X | Uninstall X |
+|---|---|---|
+| Launcher of neither project | X becomes host; the original line is saved | (nothing to do) |
+| X is host | Update X's files only | Y installed: hand over (swap in Y's launcher, move the saved original line to Y). Y not installed: restore the original line |
+| Y is host | Update X's files only (Y's launcher loads X at the next start) | Remove X's files only |
+
+Anything the user had on the line before either project (other tools' options) is kept around the launcher. The original
+line is saved once, in the host's folder (`launch-previous.json`), and the last project out puts it back. Before
+installing, if the other project's library is there without a `peer` file (Controller 0.1.2 or older), the installer
+refuses: "Update PoE2 Mac Controller to 0.1.3 or later first, then install PoE2 Mac Boost." A launcher on the line whose
+folder or script has been deleted by hand is reported; Install repairs it by making X host, and Uninstall X hands the
+line to Y (if Y can host) or puts the line back without it, never leaving a launcher that doesn't exist. Steam's
+`localconfig.vdf` is only edited while Steam is closed, after a backup, and the edit is checked to change nothing but the
+launch option.
+
+## Hooks
+
+Boost hooks Metal and one CoreGraphics call. It never patches code.
+
+- **Method swaps** (`src/hooks.m`). A Metal object's class is found at run time (from a throwaway device, queue and
+  command buffer), and `method_setImplementation` replaces the method. The original is stored first, with a release
+  store, before the replacement can be called, and the replacements load it with an acquire load. Metal's `new…`
+  methods return +1 objects, so each hook and the type of its original is marked as returning retained: otherwise ARC
+  would autorelease every result on the game's render threads, whose pools never drain.
+- **GOT rebinding** (notch only, `src/notch.m`). `CGDisplayModeGetPixelHeight` is a C function, so the game's imported-symbol
+  pointers (`__got`, `__la_symbol_ptr`) holding its address are rewritten to point at boost's version.
+- **When they go in.** The notch fix runs at load, before the game reads its config. The small-passes device hooks
+  (`newTextureWithDescriptor:` and the shader and pipeline creation methods) also go in at load, before the game makes its
+  first textures and pipelines, because they have to see every one. The command-buffer, encoder and render-pass hooks
+  (concurrent compute, small passes, pass merging) go in from the main queue a moment later, once the library can learn the classes from a Metal device.
+
+## The boosts
+
+**Concurrent compute** (`src/compute.m`). The game opens its compute encoders serial: each dispatch waits for the one
+before. Its renderer already emits a memory barrier wherever a dispatch depends on an earlier one (the D3D12 UAV barrier
+rule), so dispatches without a barrier between them can safely overlap. `computeCommandEncoder` and
+`computeCommandEncoderWithDispatchType:` are swapped to ask for a concurrent encoder. Only encoders requested by the
+game's own executable are changed: MetalFX and other frameworks rely on serial order inside theirs.
+
+**Notch fullscreen size** (`src/notch.m`). macOS shows a fullscreen window only below the camera notch (2992×1878 on a
+16" MacBook Pro), but the game's fullscreen size defaults to the whole panel (2992×1934). The game then renders,
+upscales and post-processes rows nobody can see, and squeezes the result into the visible area with an extra resample
+pass. At launch, if the config asks for fullscreen at a display's width and a height a little off (within 1/12 of the
+panel height) what a fullscreen window gets there, boost rewrites the `resolution_height` line to the visible height, recording the original per display size
+(`notch.json`) so that turning the switch off or uninstalling can put it back, but only where the config still holds
+boost's value. The game also asks `CGDisplayModeGetPixelHeight` for the height whenever it re-enters fullscreen; for a
+mode of a notched display that call returns the height a fullscreen window really gets at that mode (the notch is a fixed share of the panel), so every size in the game's resolution list renders at exactly the shape the screen shows. Game 1.0.1 added a size cap: it
+asks `+[NSWindow contentRectForFrameRect:[screen visibleFrame] styleMask:]` with the fullscreen bit cleared, which takes
+off a title bar (28 pt), the menu bar and a visible Dock, so a 2992×1878 config became 2992×1822, stretched and saved on
+exit. For calls from the game's own code with a rect covering most of a screen, while the config asks for fullscreen,
+boost answers with that screen's fullscreen area (all of it below the notch). The unmodified 1.0.1 game also drops to
+the windowed size after leaving and re-entering fullscreen and saves it; that session keeps it, and the launch-time
+correction puts it right at the next start.
+About 20 seconds after launch (and every 15 seconds after that, up to 20 times, until the game is fullscreen), a check
+compares the configured size with the window the game really got and, if the height is a row or two off, learns the
+real height for the next launch. Displays without a notch get only the size-cap fix. Switching to fullscreen during a session: while windowed the game keeps its resolution setting at the window's size (1822 rows on a 16" MacBook Pro, because of the title bar) and keeps it when it goes fullscreen, so the picture is stretched and about 4% slower. The game switches modes through one entry of a table of function pointers in its data; boost takes over that entry, remembers the fullscreen resolution when the game leaves fullscreen, and puts it back (or, if the game started windowed, the whole screen below the notch) before the game applies the new mode. The addresses belong to one game build and boost checks each of them first; on any other build this part stays off. Tested on a 16" MacBook Pro
+only.
+
+**Small passes as compute** (`src/shaderid.m`, `src/passes.m`, `src/p2c_kernels.metal`). On Apple GPUs a render pass
+costs tens of microseconds however little it draws, a compute dispatch a few. The game spends about a hundred one-draw
+fullscreen passes per frame on blur and mip chains with a handful of pixel shaders. Boost recognises 7 of them by a hash
+of the shader library (taken as the game builds its libraries and pipelines), and has its own compute versions of
+them. The kernels are independent reimplementations of standard post-processing math (blur, resample, depth-aware
+upsample); they recognise the game's shaders by hash and contain none of the game's code. A pass whose pipeline runs one
+of them is given a proxy encoder. If the pass turns out to be the usual fullscreen quad, the draw becomes a dispatch
+(consecutive passes share one compute encoder); anything else makes the proxy open the real render pass and replay what it
+recorded. Six kernels match the game's output bit for bit; one is within 0.009.
+
+**Pass merging** (`src/passes.m`). A render pass that loads every attachment the previous pass stored continues that
+pass's encoder, so the two become one; `endEncoding` is deferred until it is clear whether the next pass continues it.
+The same switch turns on command-buffer splitting: on the measured GPU, the 81st render pass of a command buffer
+stalls it for about 0.7–0.9 ms, and the game puts about 120 passes in one. When a command buffer reaches 64 render passes
+its remaining work goes into a fresh buffer on the same queue, and all the parts are committed back to back when the game
+commits, so the order is kept.
+
+## Game builds
+
+The library hashes the game's executable (SHA-256, off the main thread) and compares it with a list compiled into it
+(`src/builds.c`; the app uses the same list). The list only drives a warning: on any build every switch works as set. An
+unlisted build gets "This game version might be supported (Untested)" in the app (a listed one: "This game version is supported"), and the log says
+`game build <12 hex digits> hasn't been tested with boost yet; boosts run as set`. A build is added after checking it:
+fps, an image comparison, and GPU memory across fullscreen toggles.
+
+Validated so far:
+
+| Steam build | Executable SHA-256 |
+|---|---|
+| 27491293 | `8fff9c9d857fdc6e8cf6221573c3f411ee5e28da15ddb700c1ea7076b57fb63d` |
+| 27643583 (1.0.1) | `070c9433a14afdf6a26d4a66e3aa7f586052edf7414ce86cb1faa53cf3a673c3` |
+
+## Diagnostics
+
+Boost logs enough to diagnose a report from a Mac it was never tested on (`src/diag.m`), all into
+`~/Library/Logs/poe2-mac-boost.log`. Nothing is sent anywhere.
+
+- **At launch:** the Mac model, chip and core counts, memory and macOS version; Low Power Mode and thermal state; the GPU
+  (name, core count, Apple GPU family, working-set size); every display (size in points and pixels, scale, notch height,
+  maximum refresh rate); the game's version and build; boost's switches; which of these projects' libraries are loaded;
+  and the game's graphics settings (the config's `[DISPLAY]` section only: `[LOGIN]` holds account details and is never read).
+- **While the game runs:** each GPU error (the first 10, then every 100th), graphics-setting changes (checked every
+  30 seconds), thermal-state and Low Power Mode changes, and display changes.
+- **Every 5 minutes, and once 20 seconds after launch:** a health line: fps, GPU busy time and GPU time per frame,
+  command buffers per frame, how often each part acted per frame (small passes, merged passes, concurrent compute
+  encoders), GPU errors, the game's memory footprint, thermal state; then the game window's size, mode and display, and
+  the drawable's size. A session line with the same figures is logged when the game quits.
+
+**Cost.** Frames are counted on every present (one lock). GPU time and errors need a completion handler on each command
+buffer, which costs the game's render thread about 0.5 µs per command buffer, so they are only measured for 10 seconds
+before each health line, about 3% of the time: on average well under 0.01% of a frame. Nothing is allocated on the GPU.
+The log adds about 5 KB at launch and under 1 KB per 5 minutes; past 512 KB it is renamed to `poe2-mac-boost.old.log` at
+the next launch and starts over, so the two never take more than about 1 MB.
+
+## What it never touches
+
+- **Game files.** Nothing under the game's folder is written, except the one `resolution_height` number in its config
+  when Notch fullscreen size is on (and its undo). Steam's *Verify integrity of game files* never undoes boost.
+- **The network.** Boost doesn't use the network or touch game traffic.
+- **Gameplay.** Boost doesn't read game state such as characters, items or network data, and doesn't send input. It only
+  changes how the game calls Metal and one display-mode function (in memory; nothing on disk except the config height above).
+- **PoE2 Mac Controller's files and settings.** The only shared thing is the Steam launch option, edited by the rules above.
+
+## Tests
+
+`make test` runs the shared-launch module against fake `localconfig.vdf` files (every cell of the table above, both
+install orders), the settings and notch-record readers, the build list, a launcher test (the environment it builds for each
+combination of installed libraries), a load test with a hardened host that uses the game's bundle id, tests of the
+concurrent-compute and pass hooks and kernels on a stand-in host, and the app's command line against a temporary home and
+a stand-in Steam folder. Nothing in the tests touches the real Steam or the real game.
