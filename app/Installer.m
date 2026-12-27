@@ -31,6 +31,8 @@ static BOOL gameRunning(void) {
 
 + (NSString *)dataDir { return SLFolder(SLBoost); }
 + (NSString *)launcher { return SLLauncher(SLBoost); }
+// What launch.sh (an Apple Silicon program, scripts/launch.c) runs: the launcher script itself.
++ (NSString *)launcherScript { return [self.dataDir stringByAppendingPathComponent:@"launch.zsh"]; }
 + (NSString *)library { return SLLibrary(SLBoost); }
 + (NSString *)notchRecord { return [self.dataDir stringByAppendingPathComponent:@"notch.json"]; }
 + (NSString *)logPath { return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/poe2-mac-boost.log"]; }
@@ -120,6 +122,7 @@ static BOOL gameRunning(void) {
     s.installed = [NSFileManager.defaultManager fileExistsAtPath:self.library] && [NSFileManager.defaultManager isExecutableFileAtPath:self.launcher];
     s.upToDate = s.installed && [self sameFile:self.library as:[self resource:@"libpoe2boost.dylib"]] &&
                  [self sameFile:self.launcher as:[self resource:@"launch.sh"]] &&
+                 [self sameFile:self.launcherScript as:[self resource:@"launch.zsh"]] &&
                  [NSFileManager.defaultManager fileExistsAtPath:[self.dataDir stringByAppendingPathComponent:@"peer"]];
     SLState sl = SLRead(SVConfigPath(), SLBoost);
     s.steamFound = sl.found;
@@ -156,6 +159,7 @@ static BOOL gameRunning(void) {
     NSString *why = nil;
     if (![fm createDirectoryAtPath:self.dataDir withIntermediateDirectories:YES attributes:nil error:&e] ||
         ![self put:[self resource:@"libpoe2boost.dylib"] to:self.library error:&e] ||
+        ![self put:[self resource:@"launch.zsh"] to:self.launcherScript error:&e] ||  // before launch.sh, which runs it
         ![self put:[self resource:@"launch.sh"] to:self.launcher error:&e]) {
         if (message) *message = [NSString stringWithFormat:@"Couldn't copy the files: %@", e.localizedDescription ?: @"rename failed"];
         return PBFailed;

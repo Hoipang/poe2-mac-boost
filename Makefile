@@ -1,13 +1,13 @@
 # poe2-mac-boost — GPU performance work for the Path of Exile 2 macOS client.
 # The one version number: the library logs it (src/main.m), the app's Info.plist shows it, the disk image is named by it.
-VERSION  := 0.1.0
+VERSION  := 0.1.1
 ARCH     := -arch arm64 -mmacosx-version-min=13.0
 CFLAGS   := -O2 -g -Wall -Wextra -Werror $(ARCH) -Isrc -DVERSION='"$(VERSION)"'
 LIB_SRC  := src/main.m src/settings.m src/hooks.m src/compute.m src/shaderid.m src/passes.m src/metal.m src/notch.m src/notchrec.c src/builds.c src/diag.m
 LIB_HDR  := src/log.h src/settings.h src/hooks.h src/compute.h src/shaderid.h src/passes.h src/p2c_kinds.h src/p2c_kernels.h src/metal.h src/notch.h src/notchrec.h src/builds.h src/diag.h
 FRAMEWORKS := -framework Foundation -framework Metal -framework AppKit -framework CoreGraphics -framework QuartzCore -framework IOKit
 CONTROLLER ?= ../poe2-mac-gamepad
-SHARED := app/SteamVDF.h app/SteamVDF.m app/SharedLaunch.h app/SharedLaunch.m scripts/launch.sh tests/test_shared_launch.m tests/test_launcher.sh tests/print_env.c
+SHARED := app/SteamVDF.h app/SteamVDF.m app/SharedLaunch.h app/SharedLaunch.m scripts/launch.zsh scripts/launch.c tests/test_shared_launch.m tests/test_launcher.sh tests/print_env.c tests/steam_spawn.c
 
 .PHONY: all app dmg test compute-test passes-test smoke launcher-test installer-test shared-check clean
 all: app
@@ -102,7 +102,14 @@ build/test/libdummy.dylib: | build/test
 	printf 'int poe2_dummy;\n' > build/test/dummy.c
 	clang $(ARCH) -dynamiclib -o $@ build/test/dummy.c
 	codesign -f -s - $@
-launcher-test: build/test/print_env build/test/libdummy.dylib scripts/launch.sh tests/test_launcher.sh
+# launch.sh: Apple Silicon only, so Steam (which prefers Intel code) runs it natively (scripts/launch.c).
+build/launch: scripts/launch.c | build
+	clang $(ARCH) -O2 -Wall -Wextra -Werror -o $@ scripts/launch.c
+
+build/test/steam_spawn: tests/steam_spawn.c | build/test
+	clang $(ARCH) -Wall -Wextra -Werror -o $@ tests/steam_spawn.c
+
+launcher-test: build/launch build/test/print_env build/test/libdummy.dylib build/test/steam_spawn scripts/launch.zsh tests/test_launcher.sh
 	tests/test_launcher.sh
 
 # A temp home for both HOME and CFFIXED_USER_HOME (what NSHomeDirectory follows, e.g. the notch fix looking for the
@@ -123,7 +130,7 @@ shared-check:
 	    echo "  ok   shared-check: $(words $(SHARED)) shared files identical"; fi
 
 # The app's command line on a temp home and a stand-in Steam folder (never the real ones).
-installer-test: build/app-bin scripts/launch.sh tests/test_installer.sh
+installer-test: build/app-bin build/launch scripts/launch.zsh tests/test_installer.sh
 	tests/test_installer.sh
 
 test: build/test/test_shared_launch build/test/test_settings build/test/test_notchrec build/test/test_builds shared-check smoke compute-test passes-test launcher-test installer-test
@@ -149,11 +156,12 @@ build/AppIcon.icns: assets/logo.png | build
 	done
 	iconutil -c icns -o $@ build/AppIcon.iconset
 
-app: build/libpoe2boost.dylib build/app-bin build/AppIcon.icns app/Info.plist scripts/launch.sh
+app: build/libpoe2boost.dylib build/app-bin build/AppIcon.icns app/Info.plist build/launch scripts/launch.zsh
 	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
 	sed 's/VERSION/$(VERSION)/g' app/Info.plist > "$(APP)/Contents/Info.plist"
 	cp build/app-bin "$(APP)/Contents/MacOS/PoE2 Mac Boost"
-	cp build/libpoe2boost.dylib scripts/launch.sh build/AppIcon.icns "$(APP)/Contents/Resources/"
+	cp build/libpoe2boost.dylib scripts/launch.zsh build/AppIcon.icns "$(APP)/Contents/Resources/"
+	cp build/launch "$(APP)/Contents/Resources/launch.sh"
 	strip -S "$(APP)/Contents/Resources/libpoe2boost.dylib"  # the shipped copy: no debug symbols (they carry this machine's paths)
 	codesign -f -s - "$(APP)/Contents/Resources/libpoe2boost.dylib"
 	codesign -f -s - "$(APP)"

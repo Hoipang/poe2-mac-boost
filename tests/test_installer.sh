@@ -17,7 +17,7 @@ check() {  # name, expected, actual
 # The app's resources: the launcher from the source tree, a stand-in library.
 res=$tmp/resources
 mkdir -p $res
-cp $root/scripts/launch.sh $res/
+cp $root/build/launch $res/launch.sh; cp $root/scripts/launch.zsh $res/
 print 'stand-in library' > $res/libpoe2boost.dylib
 
 # localconfig.vdf: another game's options, another block, and Path of Exile 2's launch options ($1, as written in the
@@ -74,8 +74,10 @@ line() {  # the game's launch options, unescaped; (none) if absent
     local l=$(sed -n '/"2694490"/,/}/s/^[[:space:]]*"LaunchOptions"[[:space:]]*"\(.*\)"$/\1/p' $cfg)
     [[ -n $l ]] && print -r -- ${l//\\\"/\"} || print "(none)"
 }
-fakeController() {  # an installed PoE2 Mac Controller: 0.1.3 (peer file), or "old" (0.1.2: none)
-    mkdir -p "$C"; cp $root/scripts/launch.sh "$C/launch.sh"; print 'controller' > "$C/libpoe2controller.dylib"
+fakeController() {  # an installed PoE2 Mac Controller: 0.1.5 (peer file), "script" (0.1.3/0.1.4: launch.sh is the
+                     # script), or "old" (0.1.2: no peer file)
+    mkdir -p "$C"; cp $root/build/launch "$C/launch.sh"; cp $root/scripts/launch.zsh "$C/launch.zsh"; print 'controller' > "$C/libpoe2controller.dylib"
+    [[ ${1:-} == script ]] && cp $root/scripts/launch.zsh "$C/launch.sh"
     [[ ${1:-} == old ]] || print 1 > "$C/peer"
 }
 notchFiles() {  # the game's config at the height boost wrote under the notch, and boost's record of it
@@ -199,6 +201,18 @@ out=$(app --uninstall 2>&1); rc=$?
 check "uninstall_next_to_controller: exit 0, line unchanged" "0|same" "$rc|$(cmp -s $cfg $tmp/nextto/before.vdf && print same)"
 check "uninstall_next_to_controller: message" "Uninstalled. PoE2 Mac Controller stays set up in Steam." "$out"
 check "uninstall_next_to_controller: boost gone, controller kept" "gone|present" "$([[ -e $B ]] || print gone)|$([[ -x $C/launch.sh && -f $C/peer ]] && print present)"
+
+# install_next_to_controller_014: controller 0.1.4 is host with its script launcher (Steam runs it under Rosetta, which
+# macOS 27 doesn't install by default): boost takes the line over, so the game starts natively
+fresh oldhost '\"<C>/launch.sh\" %command% -nologo'
+fakeController script
+print '{"launch_options":"-nologo"}' > "$C/launch-previous.json"
+out=$(app --install 2>&1); rc=$?
+check "install_next_to_controller_014: takes the line over, with the record" "0|\"$B/launch.sh\" %command% -nologo|{\"launch_options\":\"-nologo\"}|moved" \
+    "$rc|$(line)|$(cat "$B/launch-previous.json" 2>/dev/null)|$([[ -e $C/launch-previous.json ]] && print left || print moved)"
+check "install_next_to_controller_014: files" "arm64|yes" "$(lipo -archs $B/launch.sh 2>/dev/null)|$([[ -f $B/launch.zsh ]] && print yes)"
+out=$(app --uninstall 2>&1); rc=$?
+check "install_next_to_controller_014: uninstall hands the line back" "0|\"$C/launch.sh\" %command% -nologo" "$rc|$(line)"
 
 # missing_launcher_repaired: boost's launcher on the line, its folder deleted by hand
 fresh missing '\"<B>/launch.sh\" %command% -nologo'

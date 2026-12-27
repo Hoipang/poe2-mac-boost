@@ -6,11 +6,18 @@ Technical notes for contributors. For installing and using it, see the [README](
 
 Path of Exile 2 is a hardened-runtime app, so its code pages can't be written, but macOS lets a library listed in
 `DYLD_INSERT_LIBRARIES` load into it. Steam's launch option for the game is `"<launcher>" %command%`, and on macOS
-`%command%` is the game's `.app` bundle. `scripts/launch.sh` starts that bundle the normal macOS way (`open -W -n -a
+`%command%` is the game's `.app` bundle. `scripts/launch.zsh` starts that bundle the normal macOS way (`open -W -n -a
 <app> --env DYLD_INSERT_LIBRARIES=… --args …`), so the game comes up as the active app and its fullscreen setting
 applies. It also passes on Steam's own variables (`Steam*`, `STEAM*`) and `SDL_*`, and waits until the game quits, so
 Steam sees it running. Only the one config height described under Notch fullscreen size changes, and only when that
 switch is on.
+
+Steam starts a launch option's command preferring Intel code (it asks for x86_64 first, then arm64). A script there
+would run its shell under Rosetta, which macOS 27 doesn't install by default, and Steam then says "Failed to start
+process for this game: OS Error 0". So the file on the launch option, `launch.sh`, is `scripts/launch.c`: a small
+program built for Apple Silicon only, which runs natively and runs the launcher script, `launch.zsh`, beside it. It
+keeps the name `launch.sh` so the launch option and older versions of either app see the same launcher as before.
+Installing either app takes the launch option over from the other app's older script launcher.
 
 The library's constructor (`src/main.m`) does nothing unless the host's bundle id is `com.GGG.PathOfExile2`. If the
 library gets loaded twice, the first copy works and the second returns. The first copy removes its own entry from
@@ -25,8 +32,8 @@ the copies drift). Each project has a folder under `~/Library/Application Suppor
 
 | Project | Folder | Files |
 |---|---|---|
-| Controller | `poe2-mac-controller/` | `launch.sh`, `libpoe2controller.dylib`, `peer`, `settings.json` |
-| Boost | `poe2-mac-boost/` | `launch.sh`, `libpoe2boost.dylib`, `peer`, `settings.json` |
+| Controller | `poe2-mac-controller/` | `launch.sh`, `launch.zsh`, `libpoe2controller.dylib`, `peer`, `settings.json` |
+| Boost | `poe2-mac-boost/` | `launch.sh`, `launch.zsh`, `libpoe2boost.dylib`, `peer`, `settings.json` |
 
 The folder a launcher sits in is the **host**: its library is always loaded. The other project is the **peer**: its
 library is added when its folder has a library and a `peer` file. The `peer` file holds one integer, the shared-launch
