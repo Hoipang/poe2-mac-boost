@@ -4,7 +4,9 @@
 #import "Installer.h"
 #import "SharedLaunch.h"
 
-NSArray<NSString *> *PBSettingKeys(void) { return @[@"enabled", @"concurrent_compute", @"notch", @"small_passes", @"merge_passes"]; }
+NSArray<NSString *> *PBSettingKeys(void) { return @[@"enabled", @"concurrent_compute", @"notch", @"small_passes", @"merge_passes", @"shader_log"]; }
+// Every switch defaults to on except the detailed shader log (diagnostics for bug reports).
+static BOOL DefaultOn(NSString *key) { return ![key isEqual:@"shader_log"]; }
 NSString *PBSettingsPath(void) { return [SLFolder(SLBoost) stringByAppendingPathComponent:@"settings.json"]; }
 
 static BOOL isBool(id v) { return [v isKindOfClass:[NSNumber class]] && CFGetTypeID((__bridge CFTypeRef)v) == CFBooleanGetTypeID(); }
@@ -15,14 +17,14 @@ NSDictionary<NSString *, NSNumber *> *PBSettingsRead(void) {
     NSMutableDictionary *out = [NSMutableDictionary dictionary];
     for (NSString *k in PBSettingKeys()) {
         id v = [root isKindOfClass:[NSDictionary class]] ? root[k] : nil;
-        out[k] = @(isBool(v) ? [v boolValue] : YES);
+        out[k] = @(isBool(v) ? [v boolValue] : DefaultOn(k));
     }
     return out;
 }
 
 BOOL PBSettingsWrite(NSDictionary<NSString *, NSNumber *> *values, NSString **why) {
     NSMutableDictionary *all = [NSMutableDictionary dictionary];
-    for (NSString *k in PBSettingKeys()) all[k] = values[k] ? @([values[k] boolValue]) : @YES;
+    for (NSString *k in PBSettingKeys()) all[k] = values[k] ? @([values[k] boolValue]) : @(DefaultOn(k));
     NSError *e = nil;
     NSData *d = [NSJSONSerialization dataWithJSONObject:all options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:&e];
     if (d && [NSFileManager.defaultManager createDirectoryAtPath:PBSettingsPath().stringByDeletingLastPathComponent
@@ -39,7 +41,8 @@ NSColor *PBTile(void) { return [NSColor colorWithSRGBRed:0.157 green:0.157 blue:
 
 static NSString *Title(NSString *key) {
     return @{@"enabled": @"Boost", @"concurrent_compute": @"Concurrent compute", @"notch": @"Notch fullscreen size",
-             @"small_passes": @"Small passes as compute", @"merge_passes": @"Pass merging"}[key];
+             @"small_passes": @"Small passes as compute", @"merge_passes": @"Pass merging",
+             @"shader_log": @"Detailed shader log"}[key];
 }
 
 static NSString *Tip(NSString *key) {
@@ -52,6 +55,8 @@ static NSString *Tip(NSString *key) {
                   @"draw rows you can't see and squeeze the picture. Off puts the original height back.",
         @"small_passes": @"Runs the game's many tiny post-processing passes (blur, resample, depth upsample) as quicker "
                          @"compute work. Saves about 1.5 ms of GPU time per frame.",
+        @"shader_log": @"For bug reports about invisible monsters or shader stalls: logs every second in which the game "
+                       @"builds many shaders (how many, how long, the slowest). Off: only a summary every 5 minutes.",
         @"merge_passes": @"Merges render passes that draw to the same targets, and starts the GPU on long frames sooner. "
                          @"A small gain.",
     }[key];
