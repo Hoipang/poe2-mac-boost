@@ -75,24 +75,28 @@ passes-test: build/libpoe2boost.dylib build/test/host_kernels
 	    run() { h=$(CURDIR)/build/test/phome; rm -rf $$h; mkdir -p "$$h/Library/Logs" "$$h/Library/Application Support/poe2-mac-boost"; \
 	    if [ -n "$$1" ]; then printf '%s' "$$1" > "$$h/Library/Application Support/poe2-mac-boost/settings.json"; fi; \
 	    HOME=$$h CFFIXED_USER_HOME=$$h DYLD_INSERT_LIBRARIES=$(CURDIR)/build/libpoe2boost.dylib build/test/host_kernels passes $$2; }; \
+	    fail() { echo "  FAIL $$1"; exit 1; }; \
 	    echo "  default settings:"; run '' early; \
 	    grep -q "boost: pipeline hooks on" $$log; \
 	    grep -q "boost: small passes as compute on" $$log; grep -q "boost: pass merging on (split at 64)" $$log; \
 	    echo "  ok   default: pipeline hooks, small passes and pass merging logged on"; \
 	    echo "  small_passes and merge_passes off:"; run '{"small_passes":false,"merge_passes":false}' none; \
-	    ! grep -q "boost: pipeline hooks on" $$log; \
-	    ! grep -q "boost: small passes as compute on" $$log; ! grep -q "boost: pass merging on" $$log; \
+	    if grep -q "boost: pipeline hooks on" $$log; then fail "both off: pipeline hooks on"; fi; \
+	    if grep -q "boost: small passes as compute on" $$log; then fail "both off: small passes on"; fi; \
+	    if grep -q "boost: pass merging on" $$log; then fail "both off: pass merging on"; fi; \
 	    echo "  ok   both off: none logged"; \
 	    echo "  merge_passes off:"; run '{"merge_passes":false}' early; \
 	    grep -q "boost: pipeline hooks on" $$log; \
-	    grep -q "boost: small passes as compute on" $$log; ! grep -q "boost: pass merging on" $$log; \
+	    grep -q "boost: small passes as compute on" $$log; \
+	    if grep -q "boost: pass merging on" $$log; then fail "merge_passes off: pass merging on"; fi; \
 	    echo "  ok   merge_passes off: only pipeline hooks and small passes logged on"; \
 	    echo "  small_passes off:"; run '{"small_passes":false}' none; \
-	    ! grep -q "boost: pipeline hooks on" $$log; \
-	    ! grep -q "boost: small passes as compute on" $$log; grep -q "boost: pass merging on (split at 64)" $$log; \
+	    if grep -q "boost: pipeline hooks on" $$log; then fail "small_passes off: pipeline hooks on"; fi; \
+	    if grep -q "boost: small passes as compute on" $$log; then fail "small_passes off: small passes on"; fi; \
+	    grep -q "boost: pass merging on (split at 64)" $$log; \
 	    echo "  ok   small_passes off: only pass merging logged on"; \
 	    echo "  boost off:"; run '{"enabled":false}' none; \
-	    ! grep -q "boost: pipeline hooks on" $$log; echo "  ok   boost off: no device hooks"
+	    if grep -q "boost: pipeline hooks on" $$log; then fail "boost off: pipeline hooks on"; fi; echo "  ok   boost off: no device hooks"
 
 # The shared launcher script, run against a plain (non-hardened) host that prints its environment.
 build/test/print_env: tests/print_env.c | build/test
