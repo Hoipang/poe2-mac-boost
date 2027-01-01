@@ -15,7 +15,7 @@ static boost_settings_t read_text(NSString *text) {
     [NSFileManager.defaultManager removeItemAtPath:p error:nil];
     return s;
 }
-static bool all_true(boost_settings_t s) { return s.enabled && s.concurrent_compute && s.notch && s.small_passes && s.merge_passes && !s.shader_log; }
+static bool all_true(boost_settings_t s) { return s.enabled && s.concurrent_compute && s.notch && s.small_passes && s.merge_passes && s.compile_priority && !s.shader_log; }
 
 static void settings_missing_file_defaults(void) {
     CHECK(all_true(boost_settings_read("/nonexistent/dir/settings.json")));
@@ -24,19 +24,21 @@ static void settings_missing_file_defaults(void) {
 }
 static void settings_reads_each_key(void) {
     boost_settings_t s = read_text(@"{\"enabled\":false}");
-    CHECK(!s.enabled && s.concurrent_compute && s.notch && s.small_passes && s.merge_passes);
+    CHECK(!s.enabled && s.concurrent_compute && s.notch && s.small_passes && s.merge_passes && s.compile_priority);
     s = read_text(@"{\"concurrent_compute\":false}");
-    CHECK(!s.concurrent_compute && s.enabled && s.notch && s.small_passes && s.merge_passes);
+    CHECK(!s.concurrent_compute && s.enabled && s.notch && s.small_passes && s.merge_passes && s.compile_priority);
     s = read_text(@"{\"notch\":false}");
-    CHECK(!s.notch && s.enabled && s.concurrent_compute && s.small_passes && s.merge_passes);
+    CHECK(!s.notch && s.enabled && s.concurrent_compute && s.small_passes && s.merge_passes && s.compile_priority);
     s = read_text(@"{\"small_passes\":false}");
-    CHECK(!s.small_passes && s.enabled && s.concurrent_compute && s.notch && s.merge_passes);
+    CHECK(!s.small_passes && s.enabled && s.concurrent_compute && s.notch && s.merge_passes && s.compile_priority);
     s = read_text(@"{\"merge_passes\":false,\"extra\":1}");
-    CHECK(!s.merge_passes && s.enabled && s.concurrent_compute && s.notch && s.small_passes);
+    CHECK(!s.merge_passes && s.enabled && s.concurrent_compute && s.notch && s.small_passes && s.compile_priority);
     s = read_text(@"{\"shader_log\":true}");
-    CHECK(s.shader_log && s.enabled);
+    CHECK(s.shader_log && s.enabled && s.compile_priority);
     s = read_text(@"{\"shader_log\":\"yes\"}");
     CHECK(!s.shader_log);
+    s = read_text(@"{\"compile_priority\":false}");
+    CHECK(!s.compile_priority && s.enabled && s.concurrent_compute && s.notch && s.small_passes && s.merge_passes);
     s = read_text(@"{\"notch\":true,\"enabled\":true}");
     CHECK(all_true(s));
     printf("  ok   settings_reads_each_key\n");

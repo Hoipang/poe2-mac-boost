@@ -120,6 +120,28 @@ stalls it for about 0.7–0.9 ms, and the game puts about 120 passes in one. Whe
 its remaining work goes into a fresh buffer on the same queue, and all the parts are committed back to back when the game
 commits, so the order is kept.
 
+**Shader compile priority** (`src/shaderstats.m`). The game builds the pipelines of monsters and effects it hasn't shown
+yet on its own worker threads, at utility QoS, and Metal compiles them in a separate process, `MTLCompilerService`, at
+the QoS of the request. While the game keeps every core busy (and more so with macOS Game Mode on, which favours the
+game's own threads), those compiles wait behind everything else: in a map, pipelines took 0.4 s on average and up to
+30 s, the threads waiting on the compiler almost all the time (80 minutes of waiting in a 33-minute session, 13 s of it
+CPU), while the game shows the new monsters late or not at all. A stand-in with six utility threads asking for fresh
+pipelines while all 16 cores of an M4 Max were busy got about 60 pipelines a second, with calls up to 0.9 s; the same
+threads raised to user-initiated for each call got about 285 a second, with calls up to about 0.1 s (no difference on an
+idle Mac). So each compile hook raises a calling thread whose requested QoS is below user-initiated to user-initiated
+for the call, and puts it back when the call returns (for a call with a completion handler, when the request returns).
+Where the raise is refused it takes a QoS override for the call instead; a thread with no requested QoS is left alone.
+The game's render threads, at user-interactive, still come first. The shader lines count how many calls were raised.
+
+In the game, with Game Mode on (which keeps `MTLCompilerService` on the efficiency cores, so the raise can't make it
+faster), Metal's cache emptied and the game's launch preload of about 10,500 pipelines: the slowest call fell from 24.8 s
+to 14.3 s and the seconds with a call over 10 s from 18 to 5, while the preload took about 36 minutes to finish instead
+of 28. It doesn't make new monsters appear sooner: the compiler gets no more time, only shared differently, so typical
+waits get a little longer (855 ms on average, against 671 ms). Only a shader cache can shorten them. Other apps were more
+responsive with it on, and the game stuttered less; with it off, typing in another app lagged badly while the game
+compiled (seen in play, not measured). That, and the shorter worst waits, is why it is on by default; turn it off to
+have the game work through its new shaders sooner.
+
 ## Game builds
 
 The library hashes the game's executable (SHA-256, off the main thread) and compares it with a list compiled into it

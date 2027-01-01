@@ -2,7 +2,7 @@
 #pragma once
 #include <stdbool.h>
 
-typedef struct { bool enabled, concurrent_compute, notch, small_passes, merge_passes, shader_log; } boost_settings_t;
+typedef struct { bool enabled, concurrent_compute, notch, small_passes, merge_passes, compile_priority, shader_log; } boost_settings_t;
 
 // Reads the file at path. All settings default to on except shader_log (off); a key counts only if its JSON value is a
 // boolean.

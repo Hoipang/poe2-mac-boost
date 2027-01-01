@@ -118,8 +118,9 @@ static void log_game(boost_settings_t s) {
     boost_log("boost: game version %s (%s)", [info[@"CFBundleShortVersionString"] description].UTF8String,
               [info[@"CFBundleVersion"] description].UTF8String);
     boost_log("boost: settings: boost %s, concurrent compute %s, notch fullscreen size %s, small passes as compute %s, pass merging %s, "
-              "detailed shader log %s", s.enabled ? "on" : "off", s.concurrent_compute ? "on" : "off", s.notch ? "on" : "off",
-              s.small_passes ? "on" : "off", s.merge_passes ? "on" : "off", s.shader_log ? "on" : "off");
+              "shader compile priority %s, detailed shader log %s", s.enabled ? "on" : "off", s.concurrent_compute ? "on" : "off",
+              s.notch ? "on" : "off", s.small_passes ? "on" : "off", s.merge_passes ? "on" : "off", s.compile_priority ? "on" : "off",
+              s.shader_log ? "on" : "off");
 }
 
 // ---- The game's graphics settings: the [DISPLAY] section of its config -------------------------------------------

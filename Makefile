@@ -119,13 +119,19 @@ shaders-test: build/libpoe2boost.dylib build/test/host_shaders
 	    grep "boost: shaders session:" $$log | grep -q ", 0 failed;"; echo "  ok   none failed"; \
 	    grep "boost: shaders session:" $$log | grep -q "up to 1 at once"; echo "  ok   calls that raised aren't left in flight"; \
 	    grep -q "boost: shaders burst:" $$log; echo "  ok   shader_log on: burst line logged"; \
-	    run '{"notch":false,"small_passes":false}' >/dev/null; \
-	    grep -q "boost: shaders session: render pipelines 4 (2 async)" $$log; \
+	    grep -q "boost: shader compile priority on" $$log; \
+	    grep "boost: shaders session:" $$log | grep -q "priority: 14 calls raised to user-initiated, 0 given an override"; \
+	    echo "  ok   compile priority: every request raised (blocking, and the requests of async ones; calls that raised an exception are not counted)"; \
+	    run '{"notch":false,"small_passes":false,"compile_priority":false}' >/dev/null; \
+	    if grep -q "boost: shader compile priority on" $$log; then fail "compile_priority off: priority still on"; fi; \
+	    if grep "boost: shaders session:" $$log | grep -q "priority:"; then fail "compile_priority off: calls still raised"; fi; \
+	    grep -q "boost: shaders session: render pipelines 4 (2 async)" $$log; echo "  ok   compile_priority off: timed, not raised"; \
 	    if grep -q "boost: shaders burst:" $$log; then fail "shader_log off: burst lines logged"; fi; echo "  ok   shader_log off (the default): no burst lines, session totals only"; \
 	    span=1; run '{"notch":false,"small_passes":false,"shader_log":true}'; span=; \
 	    done_line=$$(grep "boost: shaders burst:" $$log | grep "specialised functions 1 (0 async)" || true); \
 	    [ -n "$$done_line" ] || fail "span: no burst line for the second the held call finished in"; \
 	    echo "$$done_line" | grep -q "; 1 threads (0 calls on the main thread), up to 1 at once, lowest QoS utility;" || fail "span: thread and QoS not in the second the call finished"; \
+	    echo "$$done_line" | grep -q "priority: 1 calls raised to user-initiated" || fail "span: raise not in the second the call finished"; \
 	    echo "  ok   a call that spans report intervals is reported whole in the second it finished"; \
 	    run '{"enabled":false,"notch":false}' >/dev/null; \
 	    if grep -q "boost: shader stats on" $$log; then fail "boost off: shader stats installed"; fi; echo "  ok   boost off: no shader stats"

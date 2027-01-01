@@ -9,7 +9,7 @@
 void boost_metal_early(boost_settings_t s) {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) return;  // boost_metal_start logs it
-    shaderstats_install(dev, s.shader_log);  // first: shaderid's hooks then wrap these, so its library hashing isn't timed
+    shaderstats_install(dev, s.shader_log, s.compile_priority);  // first: shaderid's hooks then wrap these, so its library hashing isn't timed
     if (s.small_passes && passes_install_early(dev, s.small_passes, s.merge_passes)) boost_log("boost: pipeline hooks on");
 }
 

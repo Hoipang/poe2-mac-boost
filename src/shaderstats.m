@@ -7,6 +7,13 @@
 // service, so a thread waiting on it shows far more wall time than CPU time. Calls with a completion handler are timed
 // from the request to the handler (what the game waits for before it can draw with the result). A call made while
 // another timed call runs on the same thread (Metal calling its own methods) is passed through untimed.
+//
+// Shader compile priority (settings.json compile_priority): the game asks for its pipelines from threads at utility
+// QoS, and Metal's compiler service works at the QoS of the request. While the game keeps every core busy, those
+// requests lose to everything else (measured: about 4.5x fewer pipelines a second than at user-initiated, with calls
+// up to ~1 s instead of ~40 ms). So, with it on, a calling thread whose requested QoS is below user-initiated is raised
+// to user-initiated for the call and put back after it (or, where the raise is refused, given a QoS override for the
+// call). A thread with no requested QoS is left alone (it couldn't be put back exactly).
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -14,6 +21,7 @@
 #include <os/lock.h>
 #include <os/signpost.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/qos.h>
@@ -33,6 +41,7 @@ static const char *const kind_one[K_KINDS] = {"render pipeline", "compute pipeli
 #define MAX_TIDS 16
 typedef struct {
     unsigned long n[K_KINDS], n_async[K_KINDS], n_main, n_archive, n_failed, burst_secs;
+    unsigned long n_raised, n_overridden, n_unspecified;  // compile priority: calls raised, given an override, left alone
     double wall_ms[K_KINDS], sync_ms, cpu_ms, max_ms;
     uint64_t busy_ns;  // compile time in this interval, summed over the calls in flight (running ones included)
     unsigned in_flight_max, n_tids;
@@ -58,7 +67,7 @@ static void advance(void) {
 }
 static _Thread_local int depth;  // > 0 while a timed call runs on this thread
 static os_log_t sp_log;
-static bool installed, verbose;  // verbose: the per-second burst lines (settings.json shader_log)
+static bool installed, priority, verbose;  // verbose: the per-second burst lines (settings.json shader_log)
 static dispatch_source_t tick;  // kept for the life of the game
 
 // ---- Timing ------------------------------------------------------------------------------------------------------
@@ -68,8 +77,28 @@ typedef struct {
     unsigned qos;          // its end, so everything about a call lands in one interval
     os_signpost_id_t sp;
     int kind;
-    bool async, main;
+    bool async, main, raised;
+    char prio;  // compile priority: 1 raised, 2 given an override, 3 no requested QoS; counted with the call at its end
+    qos_class_t before;  // raised: the thread's requested QoS and relative priority, to put back
+    int rel;
+    pthread_override_t ov;  // or an override to end
 } tick_t;
+
+// Compile priority, before the call: see the top of the file. Records in t what restore() needs, and what to count.
+static void raise_qos(tick_t *t) {
+    if (!priority) return;
+    qos_class_t q = QOS_CLASS_UNSPECIFIED;
+    int rel = 0;
+    if (pthread_get_qos_class_np(pthread_self(), &q, &rel) || q >= QOS_CLASS_USER_INITIATED) return;
+    if (q == QOS_CLASS_UNSPECIFIED) t->prio = 3;
+    else if (!pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0)) t->raised = true, t->before = q, t->rel = rel, t->prio = 1;
+    else if ((t->ov = pthread_override_qos_class_start_np(pthread_self(), QOS_CLASS_USER_INITIATED, 0))) t->prio = 2;
+}
+// After the call returns (for a call with a completion handler: after the request, not the handler).
+static void restore(const tick_t *t) {
+    if (t->raised) pthread_set_qos_class_self_np(t->before, t->rel);
+    if (t->ov) pthread_override_qos_class_end_np(t->ov);
+}
 
 static tick_t begin(int kind, bool async) {
     tick_t t = {0};
@@ -83,6 +112,7 @@ static tick_t begin(int kind, bool async) {
     advance();
     if (++active > cur.in_flight_max) cur.in_flight_max = active;
     os_unfair_lock_unlock(&lk);
+    raise_qos(&t);
     t.sp = os_signpost_id_generate(sp_log);
     os_signpost_interval_begin(sp_log, t.sp, "compile", "%{public}s%{public}s", kind_one[kind], async ? " (async)" : "");
     return t;
@@ -90,6 +120,7 @@ static tick_t begin(int kind, bool async) {
 
 // fn: the function to name the call by if it is the slowest (nil: none). name: or that name, if fn is nil.
 static void end(tick_t t, bool ok, bool archive, id<MTLFunction> fn, NSString *name) {
+    if (!t.async) restore(&t);  // a handler's request was put back when it returned
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     const double ms = (now - t.t0) / 1e6;
     const double cpu = t.async ? 0 : (clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t.c0) / 1e6;
@@ -113,6 +144,7 @@ static void end(tick_t t, bool ok, bool archive, id<MTLFunction> fn, NSString *n
     bool seen = false;
     for (unsigned i = 0; i < cur.n_tids && !seen; i++) seen = cur.tid[i] == t.tid;
     if (!seen && cur.n_tids < MAX_TIDS) cur.tid[cur.n_tids++] = t.tid;
+    cur.n_raised += t.prio == 1, cur.n_overridden += t.prio == 2, cur.n_unspecified += t.prio == 3;
     cur.n[t.kind]++;
     cur.n_async[t.kind] += t.async;
     cur.wall_ms[t.kind] += ms;
@@ -126,10 +158,11 @@ static void end(tick_t t, bool ok, bool archive, id<MTLFunction> fn, NSString *n
     os_unfair_lock_unlock(&lk);
 }
 
-// The original raised an exception, which the caller may catch: undo what begin() did (the thread's depth, the calls in
-// flight) so the thread and the counts aren't left wrong. The call isn't counted. in_flight: false if the
+// The original raised an exception, which the caller may catch: undo what begin() did (the thread's QoS, its depth, the
+// calls in flight) so the thread and the counts aren't left wrong. The call isn't counted. in_flight: false if the
 // handler already ran, and end() undid that part.
 static void cancel(const tick_t *t, bool in_flight) {
+    restore(t);
     os_signpost_interval_end(sp_log, t->sp, "compile", "exception");
     if (in_flight) {
         os_unfair_lock_lock(&lk);
@@ -188,6 +221,7 @@ static void h_rps_a(id dv, SEL s, MTLRenderPipelineDescriptor *d, MTLNewRenderPi
         end(t, p != nil, archive, fn, nil);
         done(p, err);
     }));
+    restore(&t);
     depth--;
 }
 static void h_rps_oa(id dv, SEL s, MTLRenderPipelineDescriptor *d, MTLPipelineOption o,
@@ -203,6 +237,7 @@ static void h_rps_oa(id dv, SEL s, MTLRenderPipelineDescriptor *d, MTLPipelineOp
         end(t, p != nil, archive, fn, nil);
         done(p, r, err);
     }));
+    restore(&t);
     depth--;
 }
 
@@ -255,6 +290,7 @@ static void h_cps_a(id dv, SEL s, id<MTLFunction> f, MTLNewComputePipelineStateC
         end(t, p != nil, false, f, nil);
         done(p, err);
     }));
+    restore(&t);
     depth--;
 }
 static void h_cps_oa(id dv, SEL s, id<MTLFunction> f, MTLPipelineOption o, MTLNewComputePipelineStateWithReflectionCompletionHandler done) {
@@ -267,6 +303,7 @@ static void h_cps_oa(id dv, SEL s, id<MTLFunction> f, MTLPipelineOption o, MTLNe
         end(t, p != nil, false, f, nil);
         done(p, r, err);
     }));
+    restore(&t);
     depth--;
 }
 static void h_cps_da(id dv, SEL s, MTLComputePipelineDescriptor *d, MTLPipelineOption o,
@@ -282,6 +319,7 @@ static void h_cps_da(id dv, SEL s, MTLComputePipelineDescriptor *d, MTLPipelineO
         end(t, p != nil, archive, fn, nil);
         done(p, r, err);
     }));
+    restore(&t);
     depth--;
 }
 
@@ -311,6 +349,7 @@ static void h_fnc_a(id lib, SEL s, NSString *name, MTLFunctionConstantValues *cv
         end(t, f != nil, false, nil, n);
         done(f, err);
     }));
+    restore(&t);
     depth--;
 }
 
@@ -380,6 +419,7 @@ static void h_lib_sa(id dv, SEL s, NSString *src, MTLCompileOptions *o, MTLNewLi
         library_class(lib);
         done(lib, err);
     }));
+    restore(&t);
     depth--;
 }
 
@@ -387,6 +427,7 @@ static void h_lib_sa(id dv, SEL s, NSString *src, MTLCompileOptions *o, MTLNewLi
 
 static void merge(bucket_t *into, const bucket_t *b) {
     for (int k = 0; k < K_KINDS; k++) into->n[k] += b->n[k], into->n_async[k] += b->n_async[k], into->wall_ms[k] += b->wall_ms[k];
+    into->n_raised += b->n_raised, into->n_overridden += b->n_overridden, into->n_unspecified += b->n_unspecified;
     into->n_main += b->n_main, into->n_archive += b->n_archive, into->n_failed += b->n_failed, into->burst_secs += b->burst_secs;
     into->sync_ms += b->sync_ms, into->cpu_ms += b->cpu_ms, into->busy_ns += b->busy_ns;
     if (b->in_flight_max > into->in_flight_max) into->in_flight_max = b->in_flight_max;
@@ -423,12 +464,16 @@ static void log_bucket(const char *what, const bucket_t *b) {
         k += (size_t)snprintf(kinds + k, sizeof kinds - k, "%s%s %lu (%lu async) %.0f ms", i ? ", " : "", kind_name[i], b->n[i],
                               b->n_async[i], b->wall_ms[i]);
     if (!calls(b) && !b->busy_ns) { boost_log("boost: shaders %s: none compiled", what); return; }
+    char prio[120] = "";
+    if (priority)
+        snprintf(prio, sizeof prio, "; priority: %lu calls raised to user-initiated, %lu given an override, %lu with no QoS left alone",
+                 b->n_raised, b->n_overridden, b->n_unspecified);
     char bursts[48] = "";
     if (strcmp(what, "burst")) snprintf(bursts, sizeof bursts, "; %lu burst seconds", b->burst_secs);
     boost_log("boost: shaders %s: %s; compiling %.0f ms (summed over the calls in flight); slowest finished %.1f ms (%s); %s%u threads (%lu calls on the main thread), up to %u at once, "
-              "lowest QoS %s; blocking calls %.0f ms, %.0f ms of it CPU; %lu with a binary archive, %lu failed%s",
+              "lowest QoS %s; blocking calls %.0f ms, %.0f ms of it CPU; %lu with a binary archive, %lu failed%s%s",
               what, kinds, b->busy_ns / 1e6, b->max_ms, b->slowest[0] ? b->slowest : "none", b->n_tids >= MAX_TIDS ? "at least " : "", b->n_tids, b->n_main,
-              b->in_flight_max, qos_name(b->min_qos), b->sync_ms, b->cpu_ms, b->n_archive, b->n_failed, bursts);
+              b->in_flight_max, qos_name(b->min_qos), b->sync_ms, b->cpu_ms, b->n_archive, b->n_failed, prio, bursts);
 }
 
 // Utility queue, every second: the running second goes into the period and session totals, and gets a burst line if
@@ -483,7 +528,8 @@ void shaderstats_log(const char *what) {
 
 // ---- Install -----------------------------------------------------------------------------------------------------
 
-void shaderstats_install(id<MTLDevice> dev, bool shader_log) {
+void shaderstats_install(id<MTLDevice> dev, bool shader_log, bool compile_priority) {
+    priority = compile_priority;
     verbose = shader_log;
     sp_log = os_log_create("com.poe2-mac-boost", "shaders");
     Class c = [(id)dev class];
@@ -516,5 +562,6 @@ void shaderstats_install(id<MTLDevice> dev, bool shader_log) {
                  (unsigned long)dev.maximumConcurrentCompilationTaskCount, dev.shouldMaximizeConcurrentCompilation ? "on" : "off");
     boost_log("boost: shader stats on (%d of %zu compile methods on %s)%s", n_hooks, sizeof hooks / sizeof hooks[0],
               class_getName(c), conc);
+    if (priority) boost_log("boost: shader compile priority on (user-initiated while compiling)");
     log_metal_cache();
 }

@@ -3,9 +3,9 @@
 // have them), one of each compile the library times, then exits (the session line is logged at exit):
 //   libraries 2 (1 async), specialised functions 2 (1 async), render pipelines 4 (2 async), compute pipelines 6 (3 async).
 // Every result must come back; the library must not change what the game gets. The compiles run on a utility-QoS
-// thread, like the game's, whose QoS must still be utility afterwards. Two more calls
-// raise an exception from inside Metal, which the host catches: the thread's QoS must be unchanged, and the calls
-// after them still timed (the session counts, checked by make shaders-test, show it) with one in flight at once.
+// thread, like the game's, whose QoS must be utility again afterwards (compile priority puts it back). Two more calls
+// raise an exception from inside Metal, which the host catches: the thread's QoS must be put back at once, and the
+// calls after them still timed (the session counts, checked by make shaders-test, show it) with one in flight at once.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <pthread.h>
@@ -94,7 +94,7 @@ static MTLRenderPipelineDescriptor *render(id<MTLLibrary> lib, id<MTLFunction> f
     return d;
 }
 
-// On a thread at utility QoS, as the game asks for its pipelines.
+// On a thread at utility QoS, as the game asks for its pipelines (so compile priority has something to raise).
 static void *compiles(void *arg) {
     id<MTLDevice> dev = (__bridge id<MTLDevice>)arg;
     @autoreleasepool {
@@ -126,7 +126,7 @@ static void *compiles(void *arg) {
             check(caught == 2, "exceptions from inside Metal reach the caller");
             qos_class_t q = QOS_CLASS_UNSPECIFIED;
             pthread_get_qos_class_np(pthread_self(), &q, NULL);
-            check(q == QOS_CLASS_UTILITY, "the thread's QoS is unchanged when a compile raises");
+            check(q == QOS_CLASS_UTILITY, "the thread's QoS is put back when a compile raises");
         }
 
         // Specialised functions.

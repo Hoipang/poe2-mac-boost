@@ -12,7 +12,7 @@ static bool bool_key_or(NSDictionary *d, NSString *key, bool dflt) {  // dflt un
 static bool bool_key(NSDictionary *d, NSString *key) { return bool_key_or(d, key, true); }
 
 boost_settings_t boost_settings_read(const char *path) {
-    boost_settings_t s = {true, true, true, true, true, false};
+    boost_settings_t s = {true, true, true, true, true, true, false};
     if (!path) return s;
     @autoreleasepool {
         NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:path]];
@@ -24,6 +24,7 @@ boost_settings_t boost_settings_read(const char *path) {
         s.notch = bool_key(root, @"notch");
         s.small_passes = bool_key(root, @"small_passes");
         s.merge_passes = bool_key(root, @"merge_passes");
+        s.compile_priority = bool_key(root, @"compile_priority");
         s.shader_log = bool_key_or(root, @"shader_log", false);
     }
     return s;

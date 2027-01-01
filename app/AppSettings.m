@@ -4,7 +4,7 @@
 #import "Installer.h"
 #import "SharedLaunch.h"
 
-NSArray<NSString *> *PBSettingKeys(void) { return @[@"enabled", @"concurrent_compute", @"notch", @"small_passes", @"merge_passes", @"shader_log"]; }
+NSArray<NSString *> *PBSettingKeys(void) { return @[@"enabled", @"concurrent_compute", @"notch", @"small_passes", @"merge_passes", @"compile_priority", @"shader_log"]; }
 // Every switch defaults to on except the detailed shader log (diagnostics for bug reports).
 static BOOL DefaultOn(NSString *key) { return ![key isEqual:@"shader_log"]; }
 NSString *PBSettingsPath(void) { return [SLFolder(SLBoost) stringByAppendingPathComponent:@"settings.json"]; }
@@ -42,7 +42,7 @@ NSColor *PBTile(void) { return [NSColor colorWithSRGBRed:0.157 green:0.157 blue:
 static NSString *Title(NSString *key) {
     return @{@"enabled": @"Boost", @"concurrent_compute": @"Concurrent compute", @"notch": @"Notch fullscreen size",
              @"small_passes": @"Small passes as compute", @"merge_passes": @"Pass merging",
-             @"shader_log": @"Detailed shader log"}[key];
+             @"compile_priority": @"Shader compile priority", @"shader_log": @"Detailed shader log"}[key];
 }
 
 static NSString *Tip(NSString *key) {
@@ -55,6 +55,10 @@ static NSString *Tip(NSString *key) {
                   @"draw rows you can't see and squeeze the picture. Off puts the original height back.",
         @"small_passes": @"Runs the game's many tiny post-processing passes (blur, resample, depth upsample) as quicker "
                          @"compute work. Saves about 1.5 ms of GPU time per frame.",
+        @"compile_priority": @"Keeps other apps more responsive while the game builds new shaders in Game Mode, and cuts the "
+                             @"longest waits for monsters and effects seen for the first time, by building them at normal "
+                             @"priority. It doesn't make them appear sooner on average, and the game may take longer to work "
+                             @"through all its new shaders.",
         @"shader_log": @"For bug reports about invisible monsters or shader stalls: logs every second in which the game "
                        @"builds many shaders (how many, how long, the slowest). Off: only a summary every 5 minutes.",
         @"merge_passes": @"Merges render passes that draw to the same targets, and starts the GPU on long frames sooner. "
