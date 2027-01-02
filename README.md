@@ -122,6 +122,12 @@ Nothing to do while playing. Open the app to see its status, **Show Log** to see
 - **Small passes as compute:** 7 of the game's tiny post-processing effects run as faster compute work, with the
   same result.
 - **Pass merging:** back-to-back render steps that continue each other are done as one.
+- **Shader compile priority:** builds the game's new shaders at normal priority instead of background priority. With
+  Game Mode on, this keeps other apps more responsive while the game compiles (without it, typing in another app can lag
+  badly), and cuts the longest waits for monsters and effects seen for the first time. It doesn't make monsters appear sooner on
+  average, and the game can take longer to work through all its new shaders.
+- **Detailed shader log** (off by default): for bug reports about invisible monsters or shader stalls, logs every
+  second in which the game builds many shaders.
 
 Changes apply the next time the game starts. The app saves them in
 `~/Library/Application Support/poe2-mac-boost/settings.json`; use the window rather than editing that file.

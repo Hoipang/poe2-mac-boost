@@ -4,12 +4,13 @@
 #include "log.h"
 #include "metal.h"
 #include "passes.h"
+#include "shaderstats.h"
 
 void boost_metal_early(boost_settings_t s) {
-    if (!s.small_passes) return;  // the only part with device-level hooks
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) return;  // boost_metal_start logs it
-    if (passes_install_early(dev, s.small_passes, s.merge_passes)) boost_log("boost: pipeline hooks on");
+    shaderstats_install(dev, s.shader_log, s.compile_priority);  // first: shaderid's hooks then wrap these, so its library hashing isn't timed
+    if (s.small_passes && passes_install_early(dev, s.small_passes, s.merge_passes)) boost_log("boost: pipeline hooks on");
 }
 
 void boost_metal_start(boost_settings_t s) {

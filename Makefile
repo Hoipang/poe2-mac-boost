@@ -3,13 +3,13 @@
 VERSION  := 0.1.1
 ARCH     := -arch arm64 -mmacosx-version-min=13.0
 CFLAGS   := -O2 -g -Wall -Wextra -Werror $(ARCH) -Isrc -DVERSION='"$(VERSION)"'
-LIB_SRC  := src/main.m src/settings.m src/hooks.m src/compute.m src/shaderid.m src/passes.m src/metal.m src/notch.m src/notchrec.c src/builds.c src/diag.m
-LIB_HDR  := src/log.h src/settings.h src/hooks.h src/compute.h src/shaderid.h src/passes.h src/p2c_kinds.h src/p2c_kernels.h src/metal.h src/notch.h src/notchrec.h src/builds.h src/diag.h
+LIB_SRC  := src/main.m src/settings.m src/hooks.m src/compute.m src/shaderid.m src/passes.m src/metal.m src/notch.m src/notchrec.c src/builds.c src/diag.m src/shaderstats.m
+LIB_HDR  := src/log.h src/settings.h src/hooks.h src/compute.h src/shaderid.h src/passes.h src/p2c_kinds.h src/p2c_kernels.h src/metal.h src/notch.h src/notchrec.h src/builds.h src/diag.h src/shaderstats.h
 FRAMEWORKS := -framework Foundation -framework Metal -framework AppKit -framework CoreGraphics -framework QuartzCore -framework IOKit
 CONTROLLER ?= ../poe2-mac-gamepad
 SHARED := app/SteamVDF.h app/SteamVDF.m app/SharedLaunch.h app/SharedLaunch.m scripts/launch.zsh scripts/launch.c tests/test_shared_launch.m tests/test_launcher.sh tests/print_env.c tests/steam_spawn.c
 
-.PHONY: all app dmg test compute-test passes-test smoke launcher-test installer-test shared-check clean
+.PHONY: all app dmg test compute-test passes-test shaders-test smoke launcher-test installer-test shared-check clean
 all: app
 
 build build/test:
@@ -94,6 +94,48 @@ passes-test: build/libpoe2boost.dylib build/test/host_kernels
 	    echo "  boost off:"; run '{"enabled":false}' none; \
 	    ! grep -q "boost: pipeline hooks on" $$log; echo "  ok   boost off: no device hooks"
 
+# Shader compile diagnostics: a game-id host makes one of each compile the library times (from fresh source, so Metal's
+# cache can't have them); the session line at exit must count each, and nothing may fail. With small passes off, so
+# the library's own kernels aren't counted; passes-test covers small passes' pipeline hooks wrapping these.
+build/test/host_shaders: tests/host_shaders.m | build/test
+	printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.GGG.PathOfExile2</string></dict></plist>' > $@.plist
+	clang $(ARCH) -Wall -Wextra -Werror -fobjc-arc -o $@ tests/host_shaders.m -framework Foundation -framework Metal -Wl,-sectcreate,__TEXT,__info_plist,$@.plist
+	codesign -f -s - -o runtime --entitlements tests/game-entitlements.plist $@
+
+shaders-test: build/libpoe2boost.dylib build/test/host_shaders
+	@set -e; log=$(CURDIR)/build/test/shome/Library/Logs/poe2-mac-boost.log; \
+	    run() { h=$(CURDIR)/build/test/shome; rm -rf $$h; mkdir -p "$$h/Library/Logs" "$$h/Library/Application Support/poe2-mac-boost"; \
+	    printf '%s' "$$1" > "$$h/Library/Application Support/poe2-mac-boost/settings.json"; \
+	    HOST_SHADERS_SPAN=$$span HOME=$$h CFFIXED_USER_HOME=$$h DYLD_INSERT_LIBRARIES=$(CURDIR)/build/libpoe2boost.dylib build/test/host_shaders; }; span=; \
+	    fail() { echo "  FAIL $$1"; exit 1; }; \
+	    run '{"notch":false,"small_passes":false,"shader_log":true}'; \
+	    grep -q "boost: shader stats on (14 of 14 compile methods" $$log; echo "  ok   shader stats on: all 14 device compile methods"; \
+	    grep -q "boost: shader stats: 2 specialised-function methods" $$log; echo "  ok   both specialised-function methods"; \
+	    grep -q "boost: shaders session: render pipelines 4 (2 async) [0-9]* ms, compute pipelines 6 (3 async) [0-9]* ms, libraries 2 (1 async) [0-9]* ms, specialised functions 2 (1 async) [0-9]* ms;" $$log; \
+	    echo "  ok   session line counts every compile once, blocking and async"; \
+	    grep "boost: shaders session:" $$log | awk '{ for (i = 1; i < NF; i++) { if (($$i == "ms," || $$i == "ms;") && k < 4) { s += $$(i-1); k++ } if ($$i == "compiling") c = $$(i+1) } \
+	        d = c - s; if (d < 0) d = -d; exit !(c > 0 && d <= 10 + s / 20) }'; \
+	    echo "  ok   compile time summed over calls in flight matches the calls' own times at exit"; \
+	    grep "boost: shaders session:" $$log | grep -q ", 0 failed;"; echo "  ok   none failed"; \
+	    grep "boost: shaders session:" $$log | grep -q "up to 1 at once"; echo "  ok   calls that raised aren't left in flight"; \
+	    grep -q "boost: shaders burst:" $$log; echo "  ok   shader_log on: burst line logged"; \
+	    grep -q "boost: shader compile priority on" $$log; \
+	    grep "boost: shaders session:" $$log | grep -q "priority: 14 calls raised to user-initiated, 0 given an override"; \
+	    echo "  ok   compile priority: every request raised (blocking, and the requests of async ones; calls that raised an exception are not counted)"; \
+	    run '{"notch":false,"small_passes":false,"compile_priority":false}' >/dev/null; \
+	    if grep -q "boost: shader compile priority on" $$log; then fail "compile_priority off: priority still on"; fi; \
+	    if grep "boost: shaders session:" $$log | grep -q "priority:"; then fail "compile_priority off: calls still raised"; fi; \
+	    grep -q "boost: shaders session: render pipelines 4 (2 async)" $$log; echo "  ok   compile_priority off: timed, not raised"; \
+	    if grep -q "boost: shaders burst:" $$log; then fail "shader_log off: burst lines logged"; fi; echo "  ok   shader_log off (the default): no burst lines, session totals only"; \
+	    span=1; run '{"notch":false,"small_passes":false,"shader_log":true}'; span=; \
+	    done_line=$$(grep "boost: shaders burst:" $$log | grep "specialised functions 1 (0 async)" || true); \
+	    [ -n "$$done_line" ] || fail "span: no burst line for the second the held call finished in"; \
+	    echo "$$done_line" | grep -q "; 1 threads (0 calls on the main thread), up to 1 at once, lowest QoS utility;" || fail "span: thread and QoS not in the second the call finished"; \
+	    echo "$$done_line" | grep -q "priority: 1 calls raised to user-initiated" || fail "span: raise not in the second the call finished"; \
+	    echo "  ok   a call that spans report intervals is reported whole in the second it finished"; \
+	    run '{"enabled":false,"notch":false}' >/dev/null; \
+	    if grep -q "boost: shader stats on" $$log; then fail "boost off: shader stats installed"; fi; echo "  ok   boost off: no shader stats"
+
 # The shared launcher script, run against a plain (non-hardened) host that prints its environment.
 build/test/print_env: tests/print_env.c | build/test
 	clang $(ARCH) -Wall -Wextra -Werror -o $@ tests/print_env.c
@@ -133,7 +175,7 @@ shared-check:
 installer-test: build/app-bin build/launch scripts/launch.zsh tests/test_installer.sh
 	tests/test_installer.sh
 
-test: build/test/test_shared_launch build/test/test_settings build/test/test_notchrec build/test/test_builds shared-check smoke compute-test passes-test launcher-test installer-test
+test: build/test/test_shared_launch build/test/test_settings build/test/test_notchrec build/test/test_builds shared-check smoke compute-test passes-test shaders-test launcher-test installer-test
 	build/test/test_shared_launch
 	build/test/test_settings
 	build/test/test_notchrec

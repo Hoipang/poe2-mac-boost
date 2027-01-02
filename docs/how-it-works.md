@@ -70,7 +70,8 @@ Boost hooks Metal and one CoreGraphics call. It never patches code.
   would autorelease every result on the game's render threads, whose pools never drain.
 - **GOT rebinding** (notch only, `src/notch.m`). `CGDisplayModeGetPixelHeight` is a C function, so the game's imported-symbol
   pointers (`__got`, `__la_symbol_ptr`) holding its address are rewritten to point at boost's version.
-- **When they go in.** The notch fix runs at load, before the game reads its config. The small-passes device hooks
+- **When they go in.** The notch fix runs at load, before the game reads its config. Shader compile diagnostics
+  (see Diagnostics) go in at load too, first, so every other hook on the same methods wraps it. The small-passes device hooks
   (`newTextureWithDescriptor:` and the shader and pipeline creation methods) also go in at load, before the game makes its
   first textures and pipelines, because they have to see every one. The command-buffer, encoder and render-pass hooks
   (concurrent compute, small passes, pass merging) go in from the main queue a moment later, once the library can learn the classes from a Metal device.
@@ -119,6 +120,28 @@ stalls it for about 0.7–0.9 ms, and the game puts about 120 passes in one. Whe
 its remaining work goes into a fresh buffer on the same queue, and all the parts are committed back to back when the game
 commits, so the order is kept.
 
+**Shader compile priority** (`src/shaderstats.m`). The game builds the pipelines of monsters and effects it hasn't shown
+yet on its own worker threads, at utility QoS, and Metal compiles them in a separate process, `MTLCompilerService`, at
+the QoS of the request. While the game keeps every core busy (and more so with macOS Game Mode on, which favours the
+game's own threads), those compiles wait behind everything else: in a map, pipelines took 0.4 s on average and up to
+30 s, the threads waiting on the compiler almost all the time (80 minutes of waiting in a 33-minute session, 13 s of it
+CPU), while the game shows the new monsters late or not at all. A stand-in with six utility threads asking for fresh
+pipelines while all 16 cores of an M4 Max were busy got about 60 pipelines a second, with calls up to 0.9 s; the same
+threads raised to user-initiated for each call got about 285 a second, with calls up to about 0.1 s (no difference on an
+idle Mac). So each compile hook raises a calling thread whose requested QoS is below user-initiated to user-initiated
+for the call, and puts it back when the call returns (for a call with a completion handler, when the request returns).
+Where the raise is refused it takes a QoS override for the call instead; a thread with no requested QoS is left alone.
+The game's render threads, at user-interactive, still come first. The shader lines count how many calls were raised.
+
+In the game, with Game Mode on (which keeps `MTLCompilerService` on the efficiency cores, so the raise can't make it
+faster), Metal's cache emptied and the game's launch preload of about 10,500 pipelines: the slowest call fell from 24.8 s
+to 14.3 s and the seconds with a call over 10 s from 18 to 5, while the preload took about 36 minutes to finish instead
+of 28. It doesn't make new monsters appear sooner: the compiler gets no more time, only shared differently, so typical
+waits get a little longer (855 ms on average, against 671 ms). Only a shader cache can shorten them. Other apps were more
+responsive with it on, and the game stuttered less; with it off, typing in another app lagged badly while the game
+compiled (seen in play, not measured). That, and the shorter worst waits, is why it is on by default; turn it off to
+have the game work through its new shaders sooner.
+
 ## Game builds
 
 The library hashes the game's executable (SHA-256, off the main thread) and compares it with a list compiled into it
@@ -145,6 +168,21 @@ Boost logs enough to diagnose a report from a Mac it was never tested on (`src/d
   and the game's graphics settings (the config's `[DISPLAY]` section only: `[LOGIN]` holds account details and is never read).
 - **While the game runs:** each GPU error (the first 10, then every 100th), graphics-setting changes (checked every
   30 seconds), thermal-state and Low Power Mode changes, and display changes.
+- **Shader compiles** (`src/shaderstats.m`), to tell whether a stall when new effects appear (Breach, Delirium,
+  Ritual) is Metal compiling or the game's own work. Every library, specialised function (function constants) and
+  render or compute pipeline the game builds is timed, blocking calls and calls with a completion handler alike (those
+  from the request to the handler). Each health line and the session line get a `shaders` line: counts and time per
+  kind of the calls that finished, the time spent compiling in that interval (summed over the calls in flight, so a
+  compile that takes 15 seconds counts a second in each of them), the slowest call and its function, how many threads and how many at once, calls on the main thread, the lowest
+  thread QoS, the blocking calls' wall time against their CPU time (Metal compiles in its compiler service, so a thread
+  waiting on it shows little CPU time), how many pipelines came with a binary archive, failures, and how many seconds
+  had a lot of compile work (30 ms or more of compile time, or 20 or more compiles); the health line also gives the size
+  of Metal's shader cache for the game (`$DARWIN_USER_CACHE_DIR/com.GGG.PathOfExile2/com.apple.metal`). With
+  **Detailed shader log** on (`shader_log`, off by default: it can add about 1 MB in a session that compiles a lot),
+  each of those seconds also gets a `shaders burst` line with the same figures. Each compile
+  is also an os_signpost interval (subsystem `com.poe2-mac-boost`, category `shaders`), so an Instruments trace
+  (Metal System Trace with the os_signpost instrument) shows them next to the GPU's work. At launch the log also says
+  how many compiles Metal runs at once.
 - **Every 5 minutes, and once 20 seconds after launch:** a health line: fps, GPU busy time and GPU time per frame,
   command buffers per frame, how often each part acted per frame (small passes, merged passes, concurrent compute
   encoders), GPU errors, the game's memory footprint, thermal state; then the game window's size, mode and display, and
@@ -152,7 +190,8 @@ Boost logs enough to diagnose a report from a Mac it was never tested on (`src/d
 
 **Cost.** Frames are counted on every present (one lock). GPU time and errors need a completion handler on each command
 buffer, which costs the game's render thread about 0.5 µs per command buffer, so they are only measured for 10 seconds
-before each health line, about 3% of the time: on average well under 0.01% of a frame. Nothing is allocated on the GPU.
+before each health line, about 3% of the time: on average well under 0.01% of a frame. Timing a shader compile costs a few
+microseconds (clock reads and a lock) around a call that takes milliseconds. Nothing is allocated on the GPU.
 The log adds about 5 KB at launch and under 1 KB per 5 minutes; past 512 KB it is renamed to `poe2-mac-boost.old.log` at
 the next launch and starts over, so the two never take more than about 1 MB.
 
@@ -170,5 +209,6 @@ the next launch and starts over, so the two never take more than about 1 MB.
 `make test` runs the shared-launch module against fake `localconfig.vdf` files (every cell of the table above, both
 install orders), the settings and notch-record readers, the build list, a launcher test (the environment it builds for each
 combination of installed libraries), a load test with a hardened host that uses the game's bundle id, tests of the
-concurrent-compute and pass hooks and kernels on a stand-in host, and the app's command line against a temporary home and
+concurrent-compute and pass hooks and kernels on a stand-in host, shader compile diagnostics (one of each compile, each
+counted once), and the app's command line against a temporary home and
 a stand-in Steam folder. Nothing in the tests touches the real Steam or the real game.

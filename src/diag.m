@@ -12,6 +12,7 @@
 #import "diag.h"
 #import "hooks.h"
 #import "log.h"
+#import "shaderstats.h"
 
 _Atomic unsigned long diag_small_passes, diag_merged_passes, diag_concurrent_encoders;
 
@@ -116,9 +117,10 @@ static void log_game(boost_settings_t s) {
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
     boost_log("boost: game version %s (%s)", [info[@"CFBundleShortVersionString"] description].UTF8String,
               [info[@"CFBundleVersion"] description].UTF8String);
-    boost_log("boost: settings: boost %s, concurrent compute %s, notch fullscreen size %s, small passes as compute %s, pass merging %s",
-              s.enabled ? "on" : "off", s.concurrent_compute ? "on" : "off", s.notch ? "on" : "off",
-              s.small_passes ? "on" : "off", s.merge_passes ? "on" : "off");
+    boost_log("boost: settings: boost %s, concurrent compute %s, notch fullscreen size %s, small passes as compute %s, pass merging %s, "
+              "shader compile priority %s, detailed shader log %s", s.enabled ? "on" : "off", s.concurrent_compute ? "on" : "off",
+              s.notch ? "on" : "off", s.small_passes ? "on" : "off", s.merge_passes ? "on" : "off", s.compile_priority ? "on" : "off",
+              s.shader_log ? "on" : "off");
 }
 
 // ---- The game's graphics settings: the [DISPLAY] section of its config -------------------------------------------
@@ -309,6 +311,7 @@ static void session_summary(void) {
     static atomic_bool once;
     if (atomic_exchange(&once, true) || !start_snap.t) return;
     log_health("session", start_snap, snap(), tot_g_secs, tot_g_frames, tot_g_busy, tot_g_cbs);
+    shaderstats_log("session");
 }
 // Main queue: samples the GPU for SAMPLE_SECS, then logs the health line for the period since the last one.
 static void sample_and_log(void) {
@@ -321,6 +324,7 @@ static void sample_and_log(void) {
         const unsigned long gf = s1.frames - s0.frames, gc = s1.cbs - s0.cbs;
         tot_g_secs += gs, tot_g_busy += gb, tot_g_frames += gf, tot_g_cbs += gc;
         log_health("health", prev_snap, s1, gs, gf, gb, gc);
+        shaderstats_log("health");
         log_window();
         prev_snap = s1;
     });

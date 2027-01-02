@@ -8,8 +8,9 @@
 //                         completion handler gets this command buffer, and that it completes without error. It must pass
 //                         with boost on or off.
 //                         With a second argument "early" (small passes on) or "none" (off), it first checks, before the
-//                         run loop has run, that the library's device hooks are (or are not) already in: the render
-//                         pipeline method is the library's, and a small colour target made right after load has write usage.
+//                         run loop has run, that the library's device hooks are (or are not) already in: with "early",
+//                         the render pipeline method is the library's; a small colour target made right after load has
+//                         write usage (or not).
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
@@ -96,7 +97,8 @@ static void early(id<MTLDevice> dev, bool want) {
     Dl_info di;
     IMP rps = method_getImplementation(class_getInstanceMethod([(id)dev class], @selector(newRenderPipelineStateWithDescriptor:error:)));
     const bool hooked = dladdr((const void *)rps, &di) && di.dli_fname && strstr(di.dli_fname, "libpoe2boost");
-    check(hooked == want, want ? "before the run loop: render pipeline hook already in" : "before the run loop: no render pipeline hook");
+    // Shader compile diagnostics (shaderstats.m) hook this method whenever boost is on, so only "early" can check it.
+    if (want) check(hooked, "before the run loop: render pipeline hook already in");
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
     d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     id<MTLTexture> t = [dev newTextureWithDescriptor:d];
